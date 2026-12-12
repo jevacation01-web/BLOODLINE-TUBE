@@ -1,0 +1,512 @@
+(() => {
+  const state = {
+    mode: "local", // "local" | "vercel" | "browser"
+    uploadType: "video", // "video" | "photo"
+    videos: [],
+    category: "All",
+    search: "",
+    generatedThumbBlob: null,
+    activeVideo: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // --- IndexedDB Fallback (for zero-config Vercel deploy without Cloudinary) ---
+  const IDB_NAME = "streamhub_videos_db";
+  const IDB_STORE = "videos";
+
+  function openIDB() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: "id", autoIncrement: true });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbGetAll() {
+    const db = await openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve((req.result || []).reverse());
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbAdd(record) {
+    const db = await openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const req = tx.objectStore(IDB_STORE).add(record);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbDelete(id) {
+    const db = await openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const req = tx.objectStore(IDB_STORE).delete(Number(id));
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function showToast(message) {
+    const toast = $("toast");
+    toast.textContent = message;
+    toast.classList.remove("hidden");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => toast.classList.add("hidden"), 3200);
+  }
+
+  function openModal(id) {
+    $(id).classList.remove("hidden");
+  }
+
+  function closeModal(id) {
+    $(id).classList.add("hidden");
+    if (id === "playerModal") {
+      const player = $("videoPlayer");
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+    }
+  }
+
+  document.querySelectorAll("[data-close]").forEach((el) => {
+    el.addEventListener("click", () => closeModal(el.getAttribute("data-close")));
+  });
+
+  $("menuToggleBtn").addEventListener("click", () => {
+    $("sidebar").classList.toggle("collapsed");
+  });
+
+  function openUploadModal(type) {
+    state.uploadType = type;
+    const isPhoto = type === "photo";
+    $("uploadModalTitle").textContent = isPhoto ? "Upload New Photo" : "Upload New Video";
+    $("fileInputLabel").innerHTML = isPhoto
+      ? "Photo File (JPG, PNG, WebP, GIF)"
+      : `Video File (MP4, WebM, MOV — Max <span id="maxSizeLabel">200</span> MB)`;
+    $("videoFile").accept = isPhoto
+      ? "image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
+      : "video/mp4,video/webm,video/quicktime,video/ogg,.mp4,.webm,.mov,.m4v";
+    $("submitUploadBtn").textContent = isPhoto ? "Publish Photo" : "Publish Video";
+    $("uploadDate").value = new Date().toISOString().split("T")[0];
+    $("uploadError").classList.add("hidden");
+    openModal("uploadModal");
+  }
+
+  $("openUploadBtn").addEventListener("click", () => openUploadModal("video"));
+  $("openUploadPhotoBtn").addEventListener("click", () => openUploadModal("photo"));
+
+  // Auto-generate thumbnail preview from selected video frame
+  $("videoFile").addEventListener("change", () => {
+    const file = $("videoFile").files[0];
+    state.generatedThumbBlob = null;
+    if (!file) return;
+
+    const url = URL.createObjectURL(file);
+    const tempVid = document.createElement("video");
+    tempVid.muted = true;
+    tempVid.playsInline = true;
+    tempVid.src = url;
+
+    tempVid.addEventListener("loadeddata", () => {
+      tempVid.currentTime = Math.min(1.5, (tempVid.duration || 2) / 2);
+    });
+
+    tempVid.addEventListener("seeked", () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 360;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(tempVid, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            state.generatedThumbBlob = blob;
+            if (!$("customThumbFile").files.length) {
+              $("thumbPreviewImg").src = URL.createObjectURL(blob);
+              $("thumbPreviewImg").classList.remove("hidden");
+              $("thumbPlaceholder").classList.add("hidden");
+            }
+          }
+          URL.revokeObjectURL(url);
+        },
+        "image/jpeg",
+        0.82
+      );
+    });
+  });
+
+  $("customThumbFile").addEventListener("change", () => {
+    const file = $("customThumbFile").files[0];
+    if (file) {
+      $("thumbPreviewImg").src = URL.createObjectURL(file);
+      $("thumbPreviewImg").classList.remove("hidden");
+      $("thumbPlaceholder").classList.add("hidden");
+    }
+  });
+
+  $("uploadForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("uploadError");
+    errEl.classList.add("hidden");
+
+    const videoFile = $("videoFile").files[0];
+    if (!videoFile) {
+      errEl.textContent = "Please choose a video file.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const title = $("videoTitle").value.trim();
+    const ownerName = $("ownerName").value.trim();
+    const uploadDate = $("uploadDate").value;
+    const category = $("videoCategory").value;
+
+    const progressWrap = $("uploadProgressWrap");
+    const progressBar = $("uploadProgressBar");
+    progressWrap.classList.remove("hidden");
+    progressBar.style.width = "0%";
+    $("submitUploadBtn").disabled = true;
+
+    try {
+      if (state.mode === "browser") {
+        const thumbBlob = state.uploadType === "photo"
+          ? videoFile
+          : ($("customThumbFile").files[0] || state.generatedThumbBlob || null);
+        await idbAdd({
+          media_type: state.uploadType,
+          title,
+          owner_name: ownerName,
+          upload_date: uploadDate,
+          category,
+          video_blob: videoFile,
+          thumb_blob: thumbBlob,
+          views: 0,
+        });
+        progressBar.style.width = "100%";
+      } else {
+        let uploadUrl = "/api/videos/upload";
+        const formData = new FormData();
+
+        if (state.mode === "vercel") {
+          const signRes = await fetch("/api/sign", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title, owner_name: ownerName, upload_date: uploadDate, category }),
+          });
+          const signData = await signRes.json();
+          if (!signRes.ok) {
+            throw new Error(signData.error || "Failed to initialize upload");
+          }
+          const resourceType = state.uploadType === "photo" ? "image" : "video";
+          uploadUrl = `https://api.cloudinary.com/v1_1/${signData.cloud_name}/${resourceType}/upload`;
+          formData.append("file", videoFile);
+          formData.append("api_key", signData.api_key);
+          formData.append("timestamp", signData.timestamp);
+          formData.append("signature", signData.signature);
+          formData.append("tags", signData.tags);
+          formData.append("context", signData.context);
+        } else {
+          formData.append("video", videoFile);
+          formData.append("title", title);
+          formData.append("owner_name", ownerName);
+          formData.append("upload_date", uploadDate);
+          formData.append("category", category);
+
+          const customThumb = $("customThumbFile").files[0];
+          if (customThumb) {
+            formData.append("thumbnail", customThumb, customThumb.name);
+          } else if (state.generatedThumbBlob) {
+            formData.append("thumbnail", state.generatedThumbBlob, "auto_thumb.jpg");
+          }
+        }
+
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", uploadUrl);
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) {
+              progressBar.style.width = `${Math.round((ev.loaded / ev.total) * 100)}%`;
+            }
+          };
+          xhr.onload = () => {
+            let data = {};
+            try { data = JSON.parse(xhr.responseText); } catch {}
+            if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+            else reject(new Error(data.error?.message || data.error || `Upload failed (${xhr.status})`));
+          };
+          xhr.onerror = () => reject(new Error("Network error while uploading."));
+          xhr.send(formData);
+        });
+      }
+
+      closeModal("uploadModal");
+      $("uploadForm").reset();
+      $("thumbPreviewImg").classList.add("hidden");
+      $("thumbPlaceholder").classList.remove("hidden");
+      state.generatedThumbBlob = null;
+      showToast("Video uploaded successfully!");
+      fetchVideos();
+    } catch (err) {
+      errEl.textContent = err.message || "Upload failed.";
+      errEl.classList.remove("hidden");
+    } finally {
+      $("submitUploadBtn").disabled = false;
+      progressWrap.classList.add("hidden");
+    }
+  });
+
+  // Search & Category filtering
+  let searchTimer = null;
+  $("searchInput").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.search = $("searchInput").value.trim();
+      fetchVideos();
+    }, 250);
+  });
+
+  $("searchBtn").addEventListener("click", () => {
+    state.search = $("searchInput").value.trim();
+    fetchVideos();
+  });
+
+  function setCategory(cat) {
+    state.category = cat;
+    document.querySelectorAll(".chip, .side-link").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-category") === cat);
+    });
+    const nextPath = cat && cat !== "All" ? `/${cat.toLowerCase()}` : "/";
+    window.history.replaceState({}, "", nextPath);
+    fetchVideos();
+  }
+
+  document.querySelectorAll(".chip, .side-link").forEach((el) => {
+    el.addEventListener("click", () => setCategory(el.getAttribute("data-category")));
+  });
+
+  async function fetchVideos() {
+    if (state.mode === "browser") {
+      const all = await idbGetAll();
+      const q = state.search.toLowerCase();
+      state.videos = all
+        .filter((v) => (state.category === "All" || v.category === state.category))
+        .filter((v) => !q || v.title.toLowerCase().includes(q) || v.owner_name.toLowerCase().includes(q))
+        .map((v) => ({
+          id: v.id,
+          title: v.title,
+          owner_name: v.owner_name,
+          upload_date: v.upload_date,
+          category: v.category,
+          stream_url: URL.createObjectURL(v.video_blob),
+          thumbnail_url: v.thumb_blob ? URL.createObjectURL(v.thumb_blob) : null,
+          views: v.views || 0,
+        }));
+      renderVideos();
+      return;
+    }
+
+    const params = new URLSearchParams();
+    if (state.search) params.set("q", state.search);
+    if (state.category && state.category !== "All") params.set("category", state.category);
+
+    const res = await fetch(`/api/videos?${params.toString()}`);
+    const data = await res.json();
+    state.videos = data.videos || [];
+    renderVideos();
+    openSharedVideoFromUrl();
+  }
+
+  function openSharedVideoFromUrl() {
+    const vidParam = new URLSearchParams(window.location.search).get("v");
+    if (!vidParam || state.activeVideo) return;
+    const match = state.videos.find((x) => String(x.id) === String(vidParam));
+    if (match) openPlayer(match);
+  }
+
+  function renderVideos() {
+    const grid = $("videoGrid");
+    const banner = $("statusBanner");
+
+    if (!state.videos.length) {
+      grid.innerHTML = "";
+      banner.textContent = "No videos found. Click '+ Upload Video' to publish the first one!";
+      banner.classList.remove("hidden");
+      return;
+    }
+
+    banner.classList.add("hidden");
+    grid.innerHTML = state.videos
+      .map((v) => {
+        const initial = (v.owner_name || "U").charAt(0).toUpperCase();
+        const thumbHtml = v.thumbnail_url
+          ? `<img src="${v.thumbnail_url}" alt="${escapeHtml(v.title)}" loading="lazy" />`
+          : `<div class="thumb-fallback">▶</div>`;
+        const viewsText = state.mode === "local" ? `${v.views} views • ` : "";
+
+        return `
+          <article class="video-card" data-id="${escapeHtml(String(v.id))}">
+            <div class="thumb-wrap">
+              ${thumbHtml}
+              <span class="cat-badge">${escapeHtml(v.category)}</span>
+            </div>
+            <div class="card-body">
+              <div class="avatar">${escapeHtml(initial)}</div>
+              <div class="card-meta">
+                <h3 class="card-title">${escapeHtml(v.title)}</h3>
+                <div class="card-sub">${escapeHtml(v.owner_name)}</div>
+                <div class="card-sub">${viewsText}${escapeHtml(v.upload_date)}</div>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll(".video-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        const id = card.getAttribute("data-id");
+        const video = state.videos.find((x) => String(x.id) === String(id));
+        if (video) openPlayer(video);
+      });
+    });
+  }
+
+  async function openPlayer(video) {
+    state.activeVideo = video;
+    $("playerTitle").textContent = video.title;
+    $("playerOwner").textContent = `By ${video.owner_name}`;
+    $("playerDate").textContent = `Uploaded: ${video.upload_date}`;
+    $("playerCategory").textContent = video.category;
+    $("playerViews").textContent = state.mode === "local" ? `${video.views + 1} views` : "";
+
+    const player = $("videoPlayer");
+    const photoViewer = $("photoViewer");
+    if (video.media_type === "image" || video.media_type === "photo") {
+      player.classList.add("hidden");
+      player.pause();
+      photoViewer.src = video.stream_url;
+      photoViewer.classList.remove("hidden");
+    } else {
+      photoViewer.classList.add("hidden");
+      player.classList.remove("hidden");
+      player.src = video.stream_url;
+      player.play().catch(() => {});
+    }
+    renderComments(video.id);
+    openModal("playerModal");
+
+    if (state.mode === "local") {
+      fetch(`/api/videos/${video.id}/view`, { method: "POST" }).catch(() => {});
+    }
+  }
+
+  $("playerShareBtn").addEventListener("click", async () => {
+    if (!state.activeVideo) return;
+    const shareUrl = `${window.location.origin}/?v=${encodeURIComponent(state.activeVideo.id)}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("Share link copied!");
+    } catch {
+      prompt("Copy this shareable video link:", shareUrl);
+    }
+  });
+
+  function getComments(videoId) {
+    try {
+      return JSON.parse(localStorage.getItem(`bloodline_comments_${videoId}`) || "[]");
+    } catch {
+      return [];
+    }
+  }
+
+  function renderComments(videoId) {
+    const list = $("commentsList");
+    const items = getComments(videoId);
+    if (!items.length) {
+      list.innerHTML = `<div style="color:var(--text-muted);font-size:0.86rem;">No comments yet. Be the first!</div>`;
+      return;
+    }
+    list.innerHTML = items
+      .map(
+        (c) => `
+        <div class="comment-item">
+          <div class="comment-head">
+            <strong>${escapeHtml(c.name)}</strong>
+            <span>${escapeHtml(c.date)}</span>
+          </div>
+          <div class="comment-body">${escapeHtml(c.text)}</div>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  $("commentForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!state.activeVideo) return;
+    const name = $("commentName").value.trim();
+    const text = $("commentText").value.trim();
+    if (!name || !text) return;
+    const items = getComments(state.activeVideo.id);
+    items.unshift({ name, text, date: new Date().toLocaleDateString() });
+    localStorage.setItem(`bloodline_comments_${state.activeVideo.id}`, JSON.stringify(items));
+    $("commentText").value = "";
+    renderComments(state.activeVideo.id);
+    showToast("Comment posted!");
+  });
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // Init: restore category tab from URL path (/tech) or query (?category=Tech)
+  const pathSlug = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+  const slugMap = {
+    tech: "Tech",
+    gaming: "Gaming",
+    music: "Music",
+    education: "Education",
+    vlog: "Vlog",
+    entertainment: "Entertainment",
+    other: "Other",
+  };
+  const initialCat = slugMap[pathSlug] || new URLSearchParams(window.location.search).get("category");
+  if (initialCat) {
+    state.category = initialCat;
+    document.querySelectorAll(".chip, .side-link").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-category") === initialCat);
+    });
+  }
+
+  fetch("/api/health")
+    .then((r) => r.json())
+    .then((d) => {
+      if (d.mode === "vercel") {
+        state.mode = d.cloudinary_configured ? "vercel" : "browser";
+      } else if (d.mode === "local") {
+        state.mode = "local";
+      }
+      if (d.max_video_mb) $("maxSizeLabel").textContent = d.max_video_mb;
+    })
+    .catch(() => {
+      state.mode = "browser";
+    })
+    .finally(fetchVideos);
+})();
