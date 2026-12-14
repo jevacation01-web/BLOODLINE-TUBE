@@ -36,6 +36,9 @@ class handler(BaseHTTPRequestHandler):
             return
 
         public_id = str(body.get("id", "")).strip()
+        resource_type = str(body.get("resource_type", "video")).strip()
+        if resource_type not in ("video", "image"):
+            resource_type = "video"
         if not public_id:
             send_json(self, 400, {"error": "Missing video id"})
             return
@@ -53,7 +56,7 @@ class handler(BaseHTTPRequestHandler):
             }
         ).encode("utf-8")
 
-        url = f"https://api.cloudinary.com/v1_1/{cloud_name}/video/destroy"
+        url = f"https://api.cloudinary.com/v1_1/{cloud_name}/{resource_type}/destroy"
         req = urllib.request.Request(url, data=form, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:

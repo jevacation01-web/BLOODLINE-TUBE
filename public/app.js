@@ -1,7 +1,8 @@
 (() => {
   const state = {
     mode: "local", // "local" | "vercel" | "browser"
-    uploadType: "video", // "video" | "photo"
+    uploadType: "video", // "video" | "photo" | "music"
+    isAdmin: sessionStorage.getItem("bloodline_admin") === "1",
     videos: [],
     category: "All",
     search: "",
@@ -78,6 +79,10 @@
       player.pause();
       player.removeAttribute("src");
       player.load();
+      const audio = $("audioPlayer");
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
     }
   }
 
@@ -92,14 +97,28 @@
   function openUploadModal(type) {
     state.uploadType = type;
     const isPhoto = type === "photo";
-    $("uploadModalTitle").textContent = isPhoto ? "Upload New Photo" : "Upload New Video";
+    const isMusic = type === "music";
+    $("uploadModalTitle").textContent = isPhoto
+      ? "Upload New Photo"
+      : isMusic
+      ? "Upload New Music"
+      : "Upload New Video";
     $("fileInputLabel").innerHTML = isPhoto
       ? "Photo File (JPG, PNG, WebP, GIF)"
+      : isMusic
+      ? "Music File (MP3, WAV, OGG, M4A)"
       : `Video File (MP4, WebM, MOV — Max <span id="maxSizeLabel">200</span> MB)`;
     $("videoFile").accept = isPhoto
       ? "image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
+      : isMusic
+      ? "audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a"
       : "video/mp4,video/webm,video/quicktime,video/ogg,.mp4,.webm,.mov,.m4v";
-    $("submitUploadBtn").textContent = isPhoto ? "Publish Photo" : "Publish Video";
+    $("submitUploadBtn").textContent = isPhoto
+      ? "Publish Photo"
+      : isMusic
+      ? "Publish Music"
+      : "Publish Video";
+    if (isMusic) $("videoCategory").value = "Music";
     $("uploadDate").value = new Date().toISOString().split("T")[0];
     $("uploadError").classList.add("hidden");
     openModal("uploadModal");
@@ -107,6 +126,7 @@
 
   $("openUploadBtn").addEventListener("click", () => openUploadModal("video"));
   $("openUploadPhotoBtn").addEventListener("click", () => openUploadModal("photo"));
+  $("openUploadMusicBtn").addEventListener("click", () => openUploadModal("music"));
 
   // Auto-generate thumbnail preview from selected video frame
   $("videoFile").addEventListener("change", () => {
@@ -394,15 +414,50 @@
 
     const player = $("videoPlayer");
     const photoViewer = $("photoViewer");
+    const audioPlayer = $("audioPlayer");
+    const controlsBar = $("playerControlsBar");
+    const qualityWrap = $("qualityControlWrap");
+    const isAudio =
+      video.media_type === "music" ||
+      /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(video.stream_url || "");
+
+    $("playbackSpeedSelect").value = "1";
+    $("videoQualitySelect").value = "auto";
+    $("playerDownloadBtn").href = video.stream_url || "#";
+    $("playerLikeCount").textContent = localStorage.getItem(`bloodline_likes_${video.id}`) || "0";
+    $("playerPipBtn").classList.toggle(
+      "hidden",
+      video.media_type === "image" || video.media_type === "photo" || isAudio
+    );
+    $("playerDeleteBtn").classList.toggle("hidden", !state.isAdmin);
+
     if (video.media_type === "image" || video.media_type === "photo") {
       player.classList.add("hidden");
       player.pause();
+      audioPlayer.classList.add("hidden");
+      audioPlayer.pause();
+      controlsBar.classList.add("hidden");
       photoViewer.src = video.stream_url;
       photoViewer.classList.remove("hidden");
+    } else if (isAudio) {
+      player.classList.add("hidden");
+      player.pause();
+      photoViewer.classList.add("hidden");
+      controlsBar.classList.remove("hidden");
+      qualityWrap.classList.add("hidden");
+      audioPlayer.src = video.stream_url;
+      audioPlayer.playbackRate = 1;
+      audioPlayer.classList.remove("hidden");
+      audioPlayer.play().catch(() => {});
     } else {
       photoViewer.classList.add("hidden");
+      audioPlayer.classList.add("hidden");
+      audioPlayer.pause();
+      controlsBar.classList.remove("hidden");
+      qualityWrap.classList.toggle("hidden", !(video.stream_url || "").includes("res.cloudinary.com"));
       player.classList.remove("hidden");
       player.src = video.stream_url;
+      player.playbackRate = 1;
       player.play().catch(() => {});
     }
     renderComments(video.id);
@@ -413,6 +468,58 @@
     }
   }
 
+  $("playbackSpeedSelect").addEventListener("change", (e) => {
+    const rate = parseFloat(e.target.value) || 1;
+    $("videoPlayer").playbackRate = rate;
+    $("audioPlayer").playbackRate = rate;
+  });
+
+  $("videoQualitySelect").addEventListener("change", (e) => {
+    if (!state.activeVideo) return;
+    const baseUrl = state.activeVideo.stream_url || "";
+    if (!baseUrl.includes("res.cloudinary.com")) return;
+    const q = e.target.value;
+    const nextUrl =
+      q === "auto"
+        ? baseUrl
+        : baseUrl.replace("/video/upload/", `/video/upload/h_${q},q_auto/`);
+    const player = $("videoPlayer");
+    const t = player.currentTime || 0;
+    const wasPlaying = !player.paused;
+    player.src = nextUrl;
+    player.playbackRate = parseFloat($("playbackSpeedSelect").value) || 1;
+    player.addEventListener(
+      "loadedmetadata",
+      () => {
+        player.currentTime = t;
+        if (wasPlaying) player.play().catch(() => {});
+      },
+      { once: true }
+    );
+  });
+
+  $("playerLikeBtn").addEventListener("click", () => {
+    if (!state.activeVideo) return;
+    const key = `bloodline_likes_${state.activeVideo.id}`;
+    const count = parseInt(localStorage.getItem(key) || "0", 10) + 1;
+    localStorage.setItem(key, String(count));
+    $("playerLikeCount").textContent = String(count);
+    showToast("Liked! ❤️");
+  });
+
+  $("playerPipBtn").addEventListener("click", async () => {
+    const player = $("videoPlayer");
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (player.requestPictureInPicture) {
+        await player.requestPictureInPicture();
+      }
+    } catch {
+      showToast("Mini Player not supported in this browser");
+    }
+  });
+
   $("playerShareBtn").addEventListener("click", async () => {
     if (!state.activeVideo) return;
     const shareUrl = `${window.location.origin}/?v=${encodeURIComponent(state.activeVideo.id)}`;
@@ -421,6 +528,43 @@
       showToast("Share link copied!");
     } catch {
       prompt("Copy this shareable video link:", shareUrl);
+    }
+  });
+
+  $("playerDeleteBtn").addEventListener("click", async () => {
+    if (!state.activeVideo) return;
+    if (!confirm(`Delete "${state.activeVideo.title}" permanently?`)) return;
+
+    if (state.mode === "browser") {
+      await idbDelete(state.activeVideo.id);
+      closeModal("playerModal");
+      showToast("Deleted!");
+      fetchVideos();
+      return;
+    }
+
+    let res;
+    if (state.mode === "vercel") {
+      const resourceType =
+        state.activeVideo.media_type === "image" || state.activeVideo.media_type === "photo"
+          ? "image"
+          : "video";
+      res = await fetch("/api/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: state.activeVideo.id, resource_type: resourceType }),
+      });
+    } else {
+      res = await fetch(`/api/videos/${state.activeVideo.id}`, { method: "DELETE" });
+    }
+
+    if (res.ok) {
+      closeModal("playerModal");
+      showToast("Deleted!");
+      fetchVideos();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || "Failed to delete");
     }
   });
 
@@ -475,6 +619,70 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }
+
+  function updateAdminBtn() {
+    $("adminAccessBtn").textContent = state.isAdmin ? "🔓 Admin On" : "🔐 Admin";
+  }
+  updateAdminBtn();
+
+  $("adminAccessBtn").addEventListener("click", async () => {
+    if (state.isAdmin) {
+      state.isAdmin = false;
+      sessionStorage.removeItem("bloodline_admin");
+      updateAdminBtn();
+      showToast("Admin mode turned off");
+      return;
+    }
+    const pwd = prompt("Enter Admin Password:");
+    if (!pwd) return;
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pwd }),
+      });
+      if (res.ok || (res.status === 404 && pwd === "Admin@123456")) {
+        state.isAdmin = true;
+        sessionStorage.setItem("bloodline_admin", "1");
+        updateAdminBtn();
+        showToast("Admin Access Unlocked!");
+      } else {
+        showToast("Wrong Admin Password!");
+      }
+    } catch {
+      if (pwd === "Admin@123456") {
+        state.isAdmin = true;
+        sessionStorage.setItem("bloodline_admin", "1");
+        updateAdminBtn();
+        showToast("Admin Access Unlocked!");
+      } else {
+        showToast("Wrong Admin Password!");
+      }
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    for (let i = 0; i < 7; i++) {
+      const drop = document.createElement("span");
+      drop.className = "blood-drop";
+      const dx = (Math.random() - 0.5) * 60;
+      const dy = 25 + Math.random() * 65;
+      drop.style.left = `${e.clientX}px`;
+      drop.style.top = `${e.clientY}px`;
+      drop.style.setProperty("--dx", `${dx}px`);
+      drop.style.setProperty("--dy", `${dy}px`);
+      document.body.appendChild(drop);
+      setTimeout(() => drop.remove(), 750);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      ["playerModal", "uploadModal"].forEach((id) => {
+        if (!$(id).classList.contains("hidden")) closeModal(id);
+      });
+    }
+  });
 
   // Init: restore category tab from URL path (/tech) or query (?category=Tech)
   const pathSlug = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();

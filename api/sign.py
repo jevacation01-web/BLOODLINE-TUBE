@@ -45,9 +45,10 @@ class handler(BaseHTTPRequestHandler):
             send_json(self, 400, {"error": "Title and Owner Name are required."})
             return
 
-        # Escape '=' and '|' for Cloudinary context string
+        # Strip non-ASCII/emojis and escape '=' and '|' for Cloudinary context
         def esc(v):
-            return v.replace("=", " ").replace("|", " ")
+            clean = v.encode("ascii", "ignore").decode("ascii").strip()
+            return (clean or "Untitled").replace("=", " ").replace("|", " ")
 
         context = (
             f"title={esc(title)}|owner_name={esc(owner_name)}"

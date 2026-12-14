@@ -30,6 +30,10 @@
     </div>
 
     <div class="nav-right">
+      <button id="adminAccessBtn" class="btn btn-secondary">🔐 Admin</button>
+      <button id="openUploadMusicBtn" class="btn btn-secondary">
+        <span>+ Upload Music</span>
+      </button>
       <button id="openUploadPhotoBtn" class="btn btn-secondary">
         <span>+ Upload Photo</span>
       </button>
@@ -92,12 +96,39 @@
       <div class="player-wrapper">
         <video id="videoPlayer" controls playsinline preload="metadata"></video>
         <img id="photoViewer" class="hidden" alt="Photo" style="width:100%;height:100%;object-fit:contain;background:#000;" />
+        <audio id="audioPlayer" controls class="hidden" style="width:90%;margin:auto;display:block;position:relative;top:42%;"></audio>
+      </div>
+      <div id="playerControlsBar" class="player-controls-bar hidden">
+        <label>
+          Speed:
+          <select id="playbackSpeedSelect">
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x (Normal)</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2x</option>
+          </select>
+        </label>
+        <label id="qualityControlWrap">
+          Quality:
+          <select id="videoQualitySelect">
+            <option value="auto" selected>Auto (Original)</option>
+            <option value="1080">1080p HD</option>
+            <option value="720">720p HD</option>
+            <option value="480">480p</option>
+            <option value="360">360p (Data Saver)</option>
+          </select>
+        </label>
       </div>
       <div class="player-info">
         <div class="player-header">
           <h2 id="playerTitle"></h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="playerLikeBtn" class="btn btn-secondary">❤️ Like (<span id="playerLikeCount">0</span>)</button>
+            <button id="playerPipBtn" class="btn btn-secondary">📺 Mini Player</button>
+            <a id="playerDownloadBtn" class="btn btn-secondary" download target="_blank" rel="noopener">⬇ Download</a>
             <button id="playerShareBtn" class="btn btn-secondary">🔗 Share Link</button>
+            <button id="playerDeleteBtn" class="btn btn-danger hidden">Delete</button>
           </div>
         </div>
         <div class="player-meta">
