@@ -3,6 +3,7 @@
     mode: "local", // "local" | "vercel" | "browser"
     uploadType: "video", // "video" | "photo" | "music"
     isAdmin: sessionStorage.getItem("bloodline_admin") === "1",
+    canUpload: sessionStorage.getItem("bloodline_upload_ok") === "1",
     videos: [],
     category: "All",
     search: "",
@@ -94,7 +95,29 @@
     $("sidebar").classList.toggle("collapsed");
   });
 
-  function openUploadModal(type) {
+  async function openUploadModal(type) {
+    if (!state.canUpload && !state.isAdmin) {
+      const pwd = prompt("Enter Upload Password:");
+      if (!pwd) return;
+      try {
+        const res = await fetch("/api/check_upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: pwd }),
+        });
+        if (!res.ok && !(res.status === 404 && pwd === "Upload@123")) {
+          showToast("Wrong Upload Password!");
+          return;
+        }
+      } catch {
+        if (pwd !== "Upload@123") {
+          showToast("Wrong Upload Password!");
+          return;
+        }
+      }
+      state.canUpload = true;
+      sessionStorage.setItem("bloodline_upload_ok", "1");
+    }
     state.uploadType = type;
     const isPhoto = type === "photo";
     const isMusic = type === "music";
@@ -368,17 +391,28 @@
     }
 
     banner.classList.add("hidden");
-    grid.innerHTML = state.videos
+    updateAdminPanel();
+    const sortBy = $("sortSelect") ? $("sortSelect").value : "newest";
+    const sorted = [...state.videos].sort((a, b) => {
+      if (sortBy === "oldest") return String(a.upload_date).localeCompare(String(b.upload_date));
+      if (sortBy === "az") return String(a.title).localeCompare(String(b.title));
+      return String(b.upload_date).localeCompare(String(a.upload_date));
+    });
+    grid.innerHTML = sorted
       .map((v) => {
         const initial = (v.owner_name || "U").charAt(0).toUpperCase();
         const thumbHtml = v.thumbnail_url
           ? `<img src="${v.thumbnail_url}" alt="${escapeHtml(v.title)}" loading="lazy" />`
           : `<div class="thumb-fallback">▶</div>`;
         const viewsText = state.mode === "local" ? `${v.views} views • ` : "";
+        const adminDelBtn = state.isAdmin
+          ? `<button class="card-admin-del" data-del-id="${escapeHtml(String(v.id))}" title="Delete">🗑 Delete</button>`
+          : "";
 
         return `
           <article class="video-card" data-id="${escapeHtml(String(v.id))}">
             <div class="thumb-wrap">
+              ${adminDelBtn}
               ${thumbHtml}
               <span class="cat-badge">${escapeHtml(v.category)}</span>
             </div>
@@ -394,6 +428,17 @@
         `;
       })
       .join("");
+
+    grid.querySelectorAll(".card-admin-del").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute("data-del-id");
+        const video = state.videos.find((x) => String(x.id) === String(id));
+        if (!video || !confirm(`Delete "${video.title}" permanently?`)) return;
+        state.activeVideo = video;
+        $("playerDeleteBtn").click();
+      });
+    });
 
     grid.querySelectorAll(".video-card").forEach((card) => {
       card.addEventListener("click", () => {
@@ -429,6 +474,7 @@
       "hidden",
       video.media_type === "image" || video.media_type === "photo" || isAudio
     );
+    $("playerEditBtn").classList.toggle("hidden", !state.isAdmin);
     $("playerDeleteBtn").classList.toggle("hidden", !state.isAdmin);
 
     if (video.media_type === "image" || video.media_type === "photo") {
@@ -531,6 +577,43 @@
     }
   });
 
+  $("playerEditBtn").addEventListener("click", async () => {
+    if (!state.activeVideo || !state.isAdmin) return;
+    const newTitle = prompt("Edit Title:", state.activeVideo.title);
+    if (newTitle === null || !newTitle.trim()) return;
+    const newDate = prompt("Edit Upload Date (YYYY-MM-DD):", state.activeVideo.upload_date);
+    if (newDate === null || !newDate.trim()) return;
+
+    if (state.mode === "vercel") {
+      const resourceType =
+        state.activeVideo.media_type === "image" || state.activeVideo.media_type === "photo"
+          ? "image"
+          : "video";
+      const res = await fetch("/api/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: state.activeVideo.id,
+          resource_type: resourceType,
+          title: newTitle.trim(),
+          owner_name: state.activeVideo.owner_name,
+          upload_date: newDate.trim(),
+          category: state.activeVideo.category,
+        }),
+      });
+      if (!res.ok) {
+        showToast("Failed to update post");
+        return;
+      }
+    }
+    state.activeVideo.title = newTitle.trim();
+    state.activeVideo.upload_date = newDate.trim();
+    $("playerTitle").textContent = state.activeVideo.title;
+    $("playerDate").textContent = `Uploaded: ${state.activeVideo.upload_date}`;
+    showToast("Post updated!");
+    fetchVideos();
+  });
+
   $("playerDeleteBtn").addEventListener("click", async () => {
     if (!state.activeVideo) return;
     if (!confirm(`Delete "${state.activeVideo.title}" permanently?`)) return;
@@ -612,6 +695,8 @@
     showToast("Comment posted!");
   });
 
+  $("sortSelect").addEventListener("change", renderVideos);
+
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
@@ -620,8 +705,26 @@
       .replace(/"/g, "&quot;");
   }
 
+  function updateAdminPanel() {
+    const panel = $("adminPanel");
+    if (!panel) return;
+    panel.classList.toggle("hidden", !state.isAdmin);
+    if (state.isAdmin) {
+      const vids = state.videos.filter((v) => v.media_type !== "image" && v.media_type !== "photo").length;
+      const imgs = state.videos.length - vids;
+      $("adminStatsText").textContent = `Total: ${state.videos.length} (${vids} Videos/Music, ${imgs} Photos)`;
+    }
+  }
+
+  $("adminRefreshBtn").addEventListener("click", () => {
+    fetchVideos();
+    showToast("Feed refreshed!");
+  });
+
   function updateAdminBtn() {
     $("adminAccessBtn").textContent = state.isAdmin ? "🔓 Admin On" : "🔐 Admin";
+    updateAdminPanel();
+    renderVideos();
   }
   updateAdminBtn();
 

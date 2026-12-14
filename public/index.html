@@ -78,6 +78,22 @@
         <button class="chip" data-category="Vlog">Vlog</button>
         <button class="chip" data-category="Entertainment">Entertainment</button>
         <button class="chip" data-category="Other">Other</button>
+        <select id="sortSelect" style="margin-left:auto;background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-size:0.84rem;outline:none;cursor:pointer;">
+          <option value="newest">Newest First</option>
+          <option value="oldest">Oldest First</option>
+          <option value="az">Title (A-Z)</option>
+        </select>
+      </div>
+
+      <!-- Admin Special Panel (Only visible when Admin On) -->
+      <div id="adminPanel" class="admin-panel hidden">
+        <div class="admin-panel-left">
+          <strong>🔓 Admin Control</strong>
+          <span id="adminStatsText">0 items</span>
+        </div>
+        <div class="admin-panel-actions">
+          <button id="adminRefreshBtn" class="btn btn-secondary" style="padding:5px 12px;font-size:0.8rem;">↻ Refresh Feed</button>
+        </div>
       </div>
 
       <!-- Status / Empty State -->
@@ -128,6 +144,7 @@
             <button id="playerPipBtn" class="btn btn-secondary">📺 Mini Player</button>
             <a id="playerDownloadBtn" class="btn btn-secondary" download target="_blank" rel="noopener">⬇ Download</a>
             <button id="playerShareBtn" class="btn btn-secondary">🔗 Share Link</button>
+            <button id="playerEditBtn" class="btn btn-secondary hidden">✏️ Edit</button>
             <button id="playerDeleteBtn" class="btn btn-danger hidden">Delete</button>
           </div>
         </div>
