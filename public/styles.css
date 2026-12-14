@@ -895,6 +895,24 @@ body {
   animation: bloodDrip 0.75s cubic-bezier(0.2, 0.8, 0.4, 1) forwards;
 }
 
+.blood-rain {
+  position: fixed;
+  top: -20px;
+  width: 4px;
+  height: 22px;
+  border-radius: 0 0 50% 50%;
+  background: linear-gradient(to bottom, transparent, #dc2626 60%, #ff1e38);
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0.75;
+  animation: bloodFall linear forwards;
+}
+
+@keyframes bloodFall {
+  0% { transform: translateY(0); opacity: 0.85; }
+  100% { transform: translateY(105vh); opacity: 0; }
+}
+
 @keyframes bloodDrip {
   0% {
     opacity: 1;

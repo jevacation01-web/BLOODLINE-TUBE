@@ -661,6 +661,17 @@
     }
   });
 
+  // Non-stop blood flow background
+  setInterval(() => {
+    const rain = document.createElement("span");
+    rain.className = "blood-rain";
+    rain.style.left = `${Math.random() * 100}vw`;
+    const dur = 2.2 + Math.random() * 2.5;
+    rain.style.animationDuration = `${dur}s`;
+    document.body.appendChild(rain);
+    setTimeout(() => rain.remove(), dur * 1000);
+  }, 180);
+
   document.addEventListener("click", (e) => {
     for (let i = 0; i < 7; i++) {
       const drop = document.createElement("span");
